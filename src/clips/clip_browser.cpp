@@ -4,14 +4,19 @@
 
 #include <QAudioOutput>
 #include <QButtonGroup>
+#include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QLocale>
 #include <QMediaPlayer>
+#include <QMessageBox>
+#include <QProxyStyle>
 #include <QPushButton>
+#include <QSlider>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QTime>
@@ -43,6 +48,19 @@ QString formatTime(qint64 ms)
 {
     return QTime(0, 0).addMSecs(int(ms)).toString(ms >= 3600000 ? "h:mm:ss" : "m:ss");
 }
+
+// A left click should jump to the clicked time, just like a video player.
+class SeekStyle final : public QProxyStyle
+{
+public:
+    int styleHint(StyleHint hint, const QStyleOption* option, const QWidget* widget,
+                  QStyleHintReturn* data) const override
+    {
+        if (hint == SH_Slider_AbsoluteSetButtons)
+            return Qt::LeftButton;
+        return QProxyStyle::styleHint(hint, option, widget, data);
+    }
+};
 
 } // namespace
 
@@ -77,7 +95,7 @@ ClipBrowser::ClipBrowser(QWidget* parent)
     m_totals = new QLabel;
     leftSide->addWidget(m_totals);
 
-    // ---- Right side: video, clip details, play/pause ----
+    // ---- Right side: video, clip details, timeline, controls ----
     auto* rightSide = new QVBoxLayout;
     layout->addLayout(rightSide, 3);
 
@@ -95,19 +113,36 @@ ClipBrowser::ClipBrowser(QWidget* parent)
     m_info = new QLabel("Select a clip");
     rightSide->addWidget(m_info);
 
-    m_playPause = new QPushButton("Play");
-    m_playPause->setFocusPolicy(Qt::NoFocus);
-    rightSide->addWidget(m_playPause);
-
     m_player = new QMediaPlayer(this);
     auto* audio = new QAudioOutput(this);
     m_player->setVideoOutput(video);
     m_player->setAudioOutput(audio);
 
+    rightSide->addLayout(createTimeline());
+
+    // Play/Pause and Delete side by side. The 1 lets Play/Pause stretch to fill
+    // the row; Delete stays only as wide as its text.
+    auto* controls = new QHBoxLayout;
+    rightSide->addLayout(controls);
+
+    m_playPause = new QPushButton("Play");
+    m_playPause->setFocusPolicy(Qt::NoFocus);
+    controls->addWidget(m_playPause, 1);
+
+    m_delete = new QPushButton(style()->standardIcon(QStyle::SP_TrashIcon), "Delete");
+    m_delete->setFocusPolicy(Qt::NoFocus);
+    m_delete->setEnabled(false);   // greyed out until a clip is selected
+    controls->addWidget(m_delete);
+
     // ---- Connections: signal -> the member function that handles it ----
     connect(m_clipList, &QListWidget::currentItemChanged, this, &ClipBrowser::playClip);
     connect(filters, &QButtonGroup::idClicked, this, &ClipBrowser::showOnly);
     connect(m_playPause, &QPushButton::clicked, this, &ClipBrowser::togglePlayPause);
+    connect(m_delete, &QPushButton::clicked, this, &ClipBrowser::deleteClip);
+
+    connect(m_clipList, &QListWidget::currentItemChanged, this, &ClipBrowser::updateDeleteButton);
+    connect(m_clipList, &QListWidget::itemSelectionChanged, this, &ClipBrowser::updateDeleteButton);
+
     connect(m_player, &QMediaPlayer::playbackStateChanged, this,
             [this](QMediaPlayer::PlaybackState state) {
         m_playPause->setText(state == QMediaPlayer::PlayingState ? "Pause" : "Play");
@@ -181,6 +216,7 @@ void ClipBrowser::showOnly(int height)
         const int clipHeight = item->data(ResolutionRole).toSize().height();
         item->setHidden(height != 0 && clipHeight != height);
     }
+    updateDeleteButton();
     updateTotals();
 }
 
@@ -266,10 +302,108 @@ void ClipBrowser::updateWarning(QListWidgetItem* item)
     m_warning->setVisible(!reason.isEmpty());
 }
 
+// The player and slider both use milliseconds, so seeking needs no conversion.
+QHBoxLayout* ClipBrowser::createTimeline()
+{
+    auto* row = new QHBoxLayout;
+    auto* elapsed = new QLabel("0:00");
+    auto* seek = new QSlider(Qt::Horizontal);
+    auto* total = new QLabel("0:00");
+    row->addWidget(elapsed);
+    row->addWidget(seek, 1);
+    row->addWidget(total);
+
+    auto* seekStyle = new SeekStyle;
+    seekStyle->setParent(seek);
+    seek->setStyle(seekStyle);
+    seek->setAccessibleName("Playback position");
+    seek->setFocusPolicy(Qt::TabFocus);   // mouse clicks keep arrow keys on the clip list
+    seek->setSingleStep(1000);
+    seek->setPageStep(10000);
+    seek->setTracking(false);   // preview while dragging, seek on release
+
+    // Duration and seekability can arrive in either order when opening a clip.
+    auto updateRange = [this, seek, elapsed, total] {
+        const auto status = m_player->mediaStatus();
+        const bool ready = status != QMediaPlayer::NoMedia && status != QMediaPlayer::LoadingMedia
+                        && status != QMediaPlayer::InvalidMedia;
+        const qint64 duration = ready ? m_player->duration() : 0;
+        seek->setEnabled(duration > 0 && m_player->isSeekable());
+        seek->setRange(0, int(duration));
+        total->setText(formatTime(duration));
+        elapsed->setMinimumWidth(total->sizeHint().width());   // keep the track still as digits change
+        if (!seek->isSliderDown())
+            seek->setValue(int(m_player->position()));
+    };
+    connect(m_player, &QMediaPlayer::durationChanged, this, updateRange);
+    connect(m_player, &QMediaPlayer::seekableChanged, this, updateRange);
+    connect(m_player, &QMediaPlayer::mediaStatusChanged, this, updateRange);
+    updateRange();
+
+    auto showTime = [elapsed](int ms) { elapsed->setText(formatTime(ms)); };
+    connect(seek, &QSlider::valueChanged, elapsed, showTime);
+    connect(seek, &QSlider::sliderMoved, elapsed, showTime);
+
+    // Don't let the playback clock pull the handle away from the mouse.
+    connect(m_player, &QMediaPlayer::positionChanged, seek, [seek](qint64 ms) {
+        if (!seek->isSliderDown())
+            seek->setValue(int(ms));
+    });
+
+    // Only user actions seek. Calling setValue() above doesn't trigger this signal.
+    connect(seek, &QSlider::actionTriggered, this, [this, seek] {
+        m_player->setPosition(seek->sliderPosition());
+    });
+    return row;
+}
+
 void ClipBrowser::togglePlayPause()
 {
     if (m_player->playbackState() == QMediaPlayer::PlayingState)
         m_player->pause();
     else
         m_player->play();
+}
+
+void ClipBrowser::updateDeleteButton()
+{
+    const auto* item = m_clipList->currentItem();
+    m_delete->setEnabled(item && item->isSelected() && !item->isHidden());
+}
+
+// Move the selected clip to the Recycle Bin, so a mistake can still be undone
+void ClipBrowser::deleteClip()
+{
+    QListWidgetItem* item = m_clipList->currentItem();
+    if (!item || !item->isSelected() || item->isHidden()) return;
+
+    const QFileInfo file(item->data(PathRole).toString());
+
+    // Always ask before touching the user's files. question() waits here
+    // until a button is clicked, then returns which one.
+    const auto answer = QMessageBox::question(
+        this, "Delete clip", "Move this clip to the Recycle Bin?\n\n" + QDir::toNativeSeparators(file.absoluteFilePath()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes)
+        return;
+
+    // The player has the file open, and Windows won't move a file that's
+    // still open. Giving the player an empty source makes it close the file.
+    m_player->setSource(QUrl());
+
+    if (!QFile::moveToTrash(file.absoluteFilePath())) {
+        QMessageBox::warning(this, "Delete clip", "Couldn't move " + file.fileName() + " to the Recycle Bin.\n"
+                             "It may be open in another program.");
+        playClip(item);   // load it again so the player isn't left empty
+        return;
+    }
+
+    // Deselect it before removing it. If the selected clip disappears, the list
+    // selects the one above it instead, and playClip() would start playing that.
+    m_clipList->setCurrentItem(nullptr);
+    delete item;   // deleting a QListWidgetItem also removes it from the list
+
+    m_info->setText("Select a clip");
+    updateWarning(nullptr);
+    updateTotals();
 }

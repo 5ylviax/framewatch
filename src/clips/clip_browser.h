@@ -7,6 +7,7 @@
 // "Forward declarations": they tell the compiler these classes exist, so the
 // pointers below compile. The full headers are only included in the .cpp,
 // which keeps this header light for every file that includes it.
+class QHBoxLayout;
 class QLabel;
 class QListWidget;
 class QListWidgetItem;
@@ -23,11 +24,14 @@ public:
     explicit ClipBrowser(QWidget* parent = nullptr);
 
 private:
+    QHBoxLayout* createTimeline();
     void scanVideosFolder();
     void showOnly(int height);              // 0 = show every clip
     void updateTotals();
     void playClip(QListWidgetItem* item);
     void togglePlayPause();
+    void updateDeleteButton();
+    void deleteClip();
     void markCorrupted(QListWidgetItem* item, const QString& reason);
     void updateWarning(QListWidgetItem* item);
     void checkDecodeErrors();
@@ -40,6 +44,7 @@ private:
     QLabel*       m_warning   = nullptr;
     QLabel*       m_info      = nullptr;
     QPushButton*  m_playPause = nullptr;
+    QPushButton*  m_delete    = nullptr;
     QMediaPlayer* m_player    = nullptr;
 
     ClipStatusStore m_statusStore;   // broken clips found in earlier sessions
