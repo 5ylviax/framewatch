@@ -24,6 +24,9 @@ public:
     // Remember that this clip is broken, and save to disk right away
     void markCorrupted(const QFileInfo& file, const QString& reason);
 
+    bool hasSavedData() const;
+    bool clear();
+
 private:
     void save() const;
 

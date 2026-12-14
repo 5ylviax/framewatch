@@ -1,6 +1,5 @@
 #include <QApplication>
 #include <QMainWindow>
-#include <QTabWidget>
 #include <windows.h>
 
 #include "clips/clip_browser.h"
@@ -16,10 +15,7 @@ int main(int argc, char* argv[])
     window.setWindowTitle("Framewatch");
     window.resize(1280, 720);
 
-    auto* tabs = new QTabWidget;
-    tabs->addTab(new ClipBrowser, "Clips");
-    // Later: tabs->addTab(new Recorder, "Record");
-    window.setCentralWidget(tabs);
+    window.setCentralWidget(new ClipBrowser);
 
     window.show();
     return app.exec();

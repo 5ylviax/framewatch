@@ -10,5 +10,6 @@
 ### Qt 6.8.3 (Widgets, Multimedia)
 - https://doc.qt.io/qt-6.8/
 
-### C++20 
-### Windows.Graphics.Capture
+### 3.1 Streamcopy 
+
+https://ffmpeg.org/ffmpeg.html#Streamcopy

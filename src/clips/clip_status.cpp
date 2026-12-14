@@ -56,6 +56,21 @@ void ClipStatusStore::markCorrupted(const QFileInfo& file, const QString& reason
     save();
 }
 
+bool ClipStatusStore::hasSavedData() const
+{
+    return !m_clips.isEmpty() || QFile::exists(m_path);
+}
+
+bool ClipStatusStore::clear()
+{
+    // Only remove our history file. Keep the in-memory records if removal fails.
+    if (QFile::exists(m_path) && !QFile::remove(m_path))
+        return false;
+
+    m_clips = {};
+    return true;
+}
+
 void ClipStatusStore::save() const
 {
     // QSaveFile writes to a temporary file and only replaces the real one at
