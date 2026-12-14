@@ -1,7 +1,7 @@
 # Documentation and Learning Resources 
 
 ### CMake
-- Modern CMake by Henry Schreiner https://cliutils.gitlab.io/modern-cmake/README.html
+- Modern CMake by Henry Schreiner
 - Official CMake docs https://cmake.org/cmake/help/latest/
 
 ### vcpkg
